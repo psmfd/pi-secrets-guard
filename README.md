@@ -61,14 +61,16 @@ A custom tool that **overrides an already-covered name** with a different input 
 - GitHub tokens (`gh[oprsu]_[A-Za-z0-9]{36,}` — all five documented prefixes, open-ended body — and `github_pat_[A-Za-z0-9_]{82,}`)
 - Signed JWTs (three dot-separated base64url segments, header/payload starting `eyJ`; ADR-095/#64)
 - `Authorization: Bearer` literals (20+ token characters; placeholders like `%s`/`$VAR` never match)
-- Unencrypted vault files — basename contains `vault` and ends `.yml`/`.yaml` ('vault' anywhere in the basename since ADR-0111, matching the pre-commit hook) lacking the `$ANSIBLE_VAULT` first-line header
-- Writes to sensitive file paths (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, the FIDO2 `id_ecdsa_sk`/`id_ed25519_sk`, plus `.pem`/`.key` variants)
+- YAML paths containing `vault` and paths matching `**/host_vars/*/vault*` or `**/group_vars/*/vault*` require an Ansible Vault header on the first line. The path patterns span directories.
+- Writes to sensitive file paths (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, the FIDO2 `id_ecdsa_sk`/`id_ed25519_sk`, plus `.pem`/`.key` variants). Extension matching for `.pem` and `.key` is case-insensitive.
 
 The pattern set lives at the top of `index.ts` — a deliberate lockstep copy with `hooks/secrets-guard.sh` and `agent/extensions/shared/secret-scan.ts` (ADR-0071/0088), gated by `validate.sh` §6b-bis (content patterns, 3 files) and §6b-ter (vault-naming + sensitive basenames, 2 layers; ADR-0111).
 
 ## Skip patterns (extension does not scan)
 
-Files matching `*.example`, `*.sample`, `*.template`, `*.j2`, or paths under `molecule/`, `tests/`, `spec/`, `fixtures/`.
+Files matching `*.example`, `*.sample`, `*.template`, `*.j2`, or paths under `molecule/`.
+
+Tests, specs and fixtures are scanned. Prefer placeholders. For a verified false positive, allowlist the exact path.
 
 ## Decision ladder
 
@@ -89,7 +91,7 @@ flowchart TD
     G -->|no| I{"vault-named AND missing $ANSIBLE_VAULT header?"}
     I -->|yes| BLOCK2["BLOCK — encrypt / rename / relocate"]
     I -->|no| J{"content matches any of the 6 patterns?"}
-    J -->|yes| BLOCK3["BLOCK — redact / allowlist / fixture"]
+    J -->|yes| BLOCK3["BLOCK — redact / allowlist"]
     J -->|no| ALLOW4["allow"]
 
     C -->|bash| L{"command matches a pattern inline?"}
@@ -107,9 +109,9 @@ The `damage-control-continue` pattern (from `disler/pi-vs-claude-code`, evaluate
 
 | Rule | Policy | Rationale |
 |---|---|---|
-| Write to sensitive basename (`id_rsa`, `*.pem`, `*.key`) | **Hard refusal** | Writing private-key material from an agent context is never the right action. `reason:` explicitly instructs the model not to retry and to escalate to the user. (Note: skip-pattern paths — `tests/`, `fixtures/`, `*.example`, `*.sample`, `*.template`, `*.j2` — are evaluated **before** the sensitive-basename check, so a fixture key under `tests/fixtures/fake_key.pem` is allowed. This is intentional.) |
-| PEM / AWS-key / GitHub-PAT pattern in write or edit content | Continue-eligible | The agent can rename to a fixture path, regenerate without the literal, or add a known-false-positive to the allowlist. `reason:` enumerates these alternatives. |
-| Vault-named file written without `$ANSIBLE_VAULT` header | Continue-eligible | The agent can encrypt first via `ansible-vault`, rename to a non-vault pattern, or relocate to a fixtures directory. |
+| Write to sensitive basename (`id_rsa`, `*.pem`, `*.key`) | **Hard refusal** | Writing private-key material from an agent context is never the right action. `reason:` explicitly instructs the model not to retry and to escalate to the user. |
+| PEM / AWS-key / GitHub-PAT pattern in write or edit content | Continue-eligible | The agent can regenerate without the literal, or add a known-false-positive to the allowlist. `reason:` enumerates these alternatives. |
+| Vault-named file written without `$ANSIBLE_VAULT` header | Continue-eligible | The agent can encrypt first via `ansible-vault`. |
 | Inline secret literal in `bash` command | Continue-eligible | The agent can read from an env var or file instead of inlining the literal. |
 | `bash` command references sensitive credential path | Continue-eligible | The agent can ask the user for just the needed field, use `test -f`/`ls -l` for existence checks, or escalate. |
 
@@ -182,7 +184,7 @@ refusals incl. FIDO2 keys, skip patterns, allowlist precedence, the
 missing-path content scan, edit newText-only scanning, and the bash branch
 incl. the `.pub` exception). `scripts/test-secrets-guard-hook.sh` exercises the
 standalone pre-commit layer in isolated repositories: portable PEM/JWT
-matching, all 10–4000 JWT segment boundaries, and fail-closed grep, awk, and
+matching, JWT lengths around 10 and 4,000 characters, and fail-closed grep, prefix read and
 staged-file enumeration errors.
 
 ## Limitations
@@ -190,4 +192,4 @@ staged-file enumeration errors.
 - Does not detect inline `!vault |` scalars in partially-encrypted YAML files (would require a YAML parser; out of scope).
 - **Bash command scanning runs regex over the raw, unlexed command string** and is exposed to shell quote-splitting / substitution-obfuscation bypasses — the "GuardFall" class enumerated in [ADR-0072](https://github.com/psmfd/pi-config/blob/main/adrs/0072-guardfall-shell-injection-hardening.md); adopting the shared quote-aware lexer (`shared/shell-lex.ts`) is deferred to #505.
 - Bash sensitive-path detection is conservative — only obvious read-and-leak filenames are flagged. Sophisticated exfiltration paths are not in scope for a regex-level guard.
-- The extension scans the **first 512 KB** of any payload — write/edit content and bash commands alike (the same `findContentSecret` cap applies to both). Larger payloads are partially scanned.
+- The extension scans the **first 524,288 JavaScript code units** of any payload — write/edit content and bash commands alike (the same `findContentSecret` cap applies to both). Larger payloads are partially scanned.

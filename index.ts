@@ -22,8 +22,7 @@
  *   - SKIP_SECRETS_GUARD=1 in pi's env  (disables this extension session-wide)
  *   - .secrets-guard-allowlist at repo root (per-path glob allowlist)
  *
- * Skip patterns: *.example, *.sample, *.template, *.j2; molecule/, tests/,
- * spec/, fixtures/.
+ * Skip patterns: *.example, *.sample, *.template, *.j2; molecule/. Tests, specs and fixtures are scanned.
  *
  * Source rule: agent/rules/secrets-guard.md
  */
@@ -59,9 +58,9 @@ const SECRET_PATTERNS: Array<{ name: string; re: RegExp }> = [
   // only; unsigned/alg:none out of scope (ADR-095 / #64).
   {
     name: "signed-jwt",
-    // Segments upper-bounded ({10,4000}) so the chained `{n,}\.` shape cannot
-    // drive O(n²) backtracking on adversarial ~512KB non-dot input (ADR-0071).
-    re: /eyJ[A-Za-z0-9_-]{10,4000}\.eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,4000}(?![A-Za-z0-9_-])/,
+    // Try once per base64url run. The lookahead allows an embedded header
+    // without restarting a long scan at every eyJ in the same run.
+    re: /(?:^|[^A-Za-z0-9_-])(?=[A-Za-z0-9_-]*eyJ[A-Za-z0-9_-]{10})[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
   },
   // Authorization: Bearer <20+ token chars>; the length bound skips `%s`/`<key>`/
   // `$VAR` placeholders (ADR-095).
@@ -78,7 +77,7 @@ const SKIP_PATH_GLOBS = [
   /\.sample$/,
   /\.template$/,
   /\.j2$/,
-  /(^|\/)(molecule|tests|spec|fixtures)\//,
+  /(^|\/)molecule\//,
 ];
 
 const SENSITIVE_BASENAMES = new Set([
@@ -97,16 +96,6 @@ const SENSITIVE_BASENAMES = new Set([
 ]);
 
 const SENSITIVE_EXT_RE = /\.(pem|key)$/i;
-
-const VAULT_NAME_RES = [
-  // 'vault' anywhere in the basename (#796, ADR-0111): the pre-commit hook
-  // always matched *vault*.yml; the previous start-anchored form here let a
-  // plaintext write to e.g. secrets/prod-vault.yml through the in-session
-  // layer. The looser form wins — widening protection, never narrowing it.
-  /vault[^/]*\.ya?ml$/,
-  /(^|\/)host_vars\/[^/]+\/vault/,
-  /(^|\/)group_vars\/[^/]+\/vault/,
-];
 
 // Bash command patterns that surface secrets even if the content itself is
 // not in the diff. These catch e.g. `cat ~/.aws/credentials` or
@@ -159,7 +148,10 @@ function isSensitivePath(path: string): boolean {
 }
 
 function isVaultNamed(path: string): boolean {
-  return VAULT_NAME_RES.some((re) => re.test(path));
+  // Bash case globs span directories. Match the same input path here.
+  if (path.includes("vault") && /\.ya?ml$/.test(path)) return true;
+  const vars = /(^|\/)(host|group)_vars\//.exec(path);
+  return vars !== null && path.includes("/vault", vars.index + vars[0].length);
 }
 
 function findContentSecret(content: string): string | null {
@@ -266,7 +258,7 @@ This is a hard refusal — do not retry with a modified payload. Writing private
 Suggested alternatives:
   - Encrypt the file with \`ansible-vault encrypt ${path}\` before writing (or pipe through \`ansible-vault encrypt_string\`).
   - If the file is intentionally a template scaffold, rename the basename so it ends in \`.template\`, \`.example\`, \`.sample\`, or \`.j2\` (the skip-pattern list — see README).
-  - If this is a fixture for tests, place it under \`tests/\`, \`fixtures/\`, \`spec/\`, or \`molecule/\`.`;
+  - For an intentional false positive, allowlist only the specific fixture path.`;
     }
   }
 
@@ -277,7 +269,6 @@ Suggested alternatives:
 Suggested alternatives (in order of preference):
   - **Regenerate the content without the secret literal** — substitute a placeholder like \`<REDACTED>\`, an env-var reference (e.g. \`\${GITHUB_TOKEN}\`), or a config-file pointer. This is the right fix in the overwhelming majority of cases.
   - If this is a **known false positive** (a string that looks like the pattern but is not a real secret), add the specific path to \`.secrets-guard-allowlist\` at the repo root.
-  - Only if this is **genuinely non-production fixture data** (not a real credential, not derived from one): rename the file with a \`.example\` / \`.sample\` suffix, or place it under \`tests/\`, \`fixtures/\`, \`spec/\`, or \`molecule/\`. Do not use this route to silence a real secret — the skip patterns exist for authoring test fixtures, not for bypassing the guard.
   - Last resort: set \`SKIP_SECRETS_GUARD=1\` in the pi session env (audits via shell history).`;
   }
 

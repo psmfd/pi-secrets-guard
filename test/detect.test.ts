@@ -51,8 +51,8 @@ test("clean content is allowed", () => {
   assert.equal(write("notes/config.txt", "just ordinary text"), null);
 });
 
-test("signed JWT signature must end within the 4000-character bound (#922)", () => {
-  assert.equal(write("notes/config.txt", JWT_OVERLONG_SIGNATURE), null);
+test("signed JWT signature longer than 4000 characters is detected", () => {
+  assert.ok(write("notes/config.txt", JWT_OVERLONG_SIGNATURE)?.includes("signed-jwt"));
 });
 
 test("signed JWT detection retries a valid start nested in an overlong segment (#922)", () => {
@@ -74,8 +74,7 @@ test("vault anywhere in the basename is caught (#796 drift fix)", () => {
   // while the pre-commit hook caught them.
   assert.ok(write("secrets/prod-vault.yml", "password: hunter2")?.includes("vault-naming"));
   assert.ok(write("myvault.yaml", "password: hunter2")?.includes("vault-naming"));
-  // A vault-named path under tests/ is still a skip path.
-  assert.equal(write("tests/prod-vault.yml", "password: hunter2"), null);
+  assert.ok(write("tests/prod-vault.yml", "plain")?.includes("vault-naming"));
 });
 
 // --- Sensitive paths ----------------------------------------------------------
@@ -91,7 +90,11 @@ test("sensitive basenames are hard-refused, including FIDO2 keys", () => {
 test("skip patterns and allowlist suppress the content scan", () => {
   const secret = `token = ${GH_TOKEN}`;
   assert.equal(write("config.example", secret), null);
-  assert.equal(write("fixtures/token.txt", secret), null);
+  assert.equal(write("pkg/molecule/token.txt", secret), null);
+  for (const dir of ["fixtures", "spec", "tests"]) {
+    assert.ok(write(`${dir}/token.txt`, secret));
+    assert.ok(write(`pkg/${dir}/token.txt`, secret));
+  }
   assert.equal(write("real/config.txt", secret, ["real/*.txt"]), null);
   assert.ok(write("real/config.txt", secret) !== null);
 });
